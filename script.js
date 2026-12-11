@@ -22,6 +22,7 @@
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
   const frames = new Array(FRAME_COUNT);
+  const loadingFrames = new Set();
   let loaded = 0;
   let target = 0;
   let shown = 0;
@@ -33,7 +34,7 @@
   let hintHidden = false;
 
   const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
-  const framePath = index => `image/${String(index + 1).padStart(3, '0')}.png`;
+  const framePath = index => `image/webp/${String(index + 1).padStart(3, '0')}.webp`;
 
   function updateLoader() {
     loaderCount.textContent = `${loaded} / ${FRAME_COUNT}`;
@@ -41,17 +42,32 @@
   }
 
   function loadFrame(index) {
+    if (frames[index] || loadingFrames.has(index)) return Promise.resolve(frames[index]);
+    loadingFrames.add(index);
     return new Promise(resolve => {
       const image = new Image();
       image.decoding = 'async';
       image.onload = image.onerror = () => {
         frames[index] = image;
-        loaded += 1;
-        updateLoader();
+        loadingFrames.delete(index);
+        if (image.naturalWidth) {
+          loaded += 1;
+          updateLoader();
+        }
         resolve();
       };
       image.src = framePath(index);
     });
+  }
+
+  function ensureNearbyFrames(index) {
+    const first = Math.max(0, index - 5);
+    const last = Math.min(FRAME_COUNT - 1, index + 5);
+    for (let nearby = first; nearby <= last; nearby += 1) {
+      if (!frames[nearby] && !loadingFrames.has(nearby)) {
+        loadFrame(nearby);
+      }
+    }
   }
 
   function resizeCanvas() {
@@ -71,7 +87,14 @@
   }
 
   function drawFrame(index) {
-    const image = frames[index];
+    let image = frames[index];
+    if (!image || !image.naturalWidth) {
+      for (let distance = 1; distance < FRAME_COUNT && (!image || !image.naturalWidth); distance += 1) {
+        const previous = frames[index - distance];
+        const next = frames[index + distance];
+        image = previous && previous.naturalWidth ? previous : (next && next.naturalWidth ? next : image);
+      }
+    }
     if (!image || !image.naturalWidth) return;
 
     const scale = Math.max(viewWidth / image.naturalWidth, viewHeight / image.naturalHeight);
@@ -79,6 +102,8 @@
     const height = image.naturalHeight * scale;
 
     ctx.clearRect(0, 0, viewWidth, viewHeight);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(image, (viewWidth - width) / 2, (viewHeight - height) / 2, width, height);
     frameCounter.textContent = `${String(index + 1).padStart(3, '0')} / ${FRAME_COUNT}`;
   }
@@ -121,6 +146,7 @@
     updateCaption(shown);
 
     const index = clamp(Math.round(shown * (FRAME_COUNT - 1)), 0, FRAME_COUNT - 1);
+    ensureNearbyFrames(index);
     if (index !== currentIndex || needsDraw) {
       drawFrame(index);
       currentIndex = index;
@@ -227,7 +253,7 @@
     });
   }
 
-  Promise.all(Array.from({ length: FRAME_COUNT }, (_, index) => loadFrame(index))).then(() => {
+  loadFrame(0).then(() => {
     drawFrame(0);
     currentIndex = 0;
     needsDraw = false;
